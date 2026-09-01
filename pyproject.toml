@@ -1,0 +1,30 @@
+[project]
+name = "llm-openzoo"
+version = "0.1.0"
+description = "LLM plugin for models hosted by OpenZoo - no signup required"
+readme = "README.md"
+authors = [{name = "staccDOTsol", email = "jarettrsdunn@gmail.com"}]
+license = "MIT"
+requires-python = ">=3.10"
+classifiers = []
+dependencies = [
+    "llm>=0.26",
+    "httpx",
+]
+
+[project.urls]
+Homepage = "https://openzoo.fun"
+Issues = "https://github.com/staccDOTsol/llm-openzoo/issues"
+
+[project.entry-points.llm]
+openzoo = "llm_openzoo"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["llm_openzoo"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-httpx"]
