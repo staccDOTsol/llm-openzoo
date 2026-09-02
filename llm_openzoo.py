@@ -9,6 +9,12 @@ import llm
 from llm.default_plugins.openai_models import AsyncChat, Chat
 from llm.errors import NeedsKeyException
 
+# The local `npx openzoo` proxy: OpenAI-compatible, pays each call over x402
+# from a local burner wallet, ignores the API key. This is the key-free path.
+DEFAULT_API_BASE = "http://localhost:8402/v1"
+# The hosted gateway answers 402 unless the caller pays x402 or presents an
+# OpenZoo subscription key (`ozk_live_...`). Only its model catalog is free;
+# we use it as a fallback for listing models when the local proxy is not up.
 HOSTED_API_BASE = "https://api.openzoo.fun/v1"
 DEFAULT_KEY = "sk-openzoo"
 
@@ -16,19 +22,34 @@ DEFAULT_KEY = "sk-openzoo"
 def get_openzoo_api_base():
     """API base for OpenZoo.
 
-    Defaults to the hosted endpoint; set OPENZOO_BASE_URL to point at a local
-    `npx openzoo` gateway (http://localhost:8402/v1) instead.
+    Defaults to the local `npx openzoo` proxy (http://localhost:8402/v1).
+    Set OPENZOO_API_BASE (or the older OPENZOO_BASE_URL) to point somewhere
+    else, e.g. the hosted gateway if you hold a subscription key.
     """
-    return os.environ.get("OPENZOO_BASE_URL", HOSTED_API_BASE).rstrip("/")
+    base = os.environ.get("OPENZOO_API_BASE") or os.environ.get(
+        "OPENZOO_BASE_URL", DEFAULT_API_BASE
+    )
+    return base.rstrip("/")
 
 
 def get_openzoo_models(skip_cache=False):
-    models = fetch_cached_json(
-        url=get_openzoo_api_base() + "/models",
-        path=llm.user_dir() / "openzoo_models.json",
-        cache_timeout=0 if skip_cache else 3600,
-    )["data"]
-    return models
+    path = llm.user_dir() / "openzoo_models.json"
+    cache_timeout = 0 if skip_cache else 3600
+    api_base = get_openzoo_api_base()
+    try:
+        data = fetch_cached_json(
+            url=api_base + "/models", path=path, cache_timeout=cache_timeout
+        )
+    except DownloadError:
+        if api_base == HOSTED_API_BASE:
+            raise
+        # The local proxy is not running (or the custom base is down): the
+        # hosted catalog is free to read, so models still show up. Completions
+        # will only work once the proxy is up (or the base is reachable).
+        data = fetch_cached_json(
+            url=HOSTED_API_BASE + "/models", path=path, cache_timeout=cache_timeout
+        )
+    return data["data"]
 
 
 def get_model_ids(skip_cache=False):
@@ -36,12 +57,13 @@ def get_model_ids(skip_cache=False):
 
 
 class _OpenZooKeyMixin:
-    """OpenZoo needs no signup - any API key value works.
+    """The local `npx openzoo` proxy needs no account and ignores the key.
 
     We still participate in llm's key machinery (llm keys set openzoo /
-    OPENZOO_API_KEY are honored, e.g. to tag calls for billing), but when no
-    key is configured we fall back to the conventional 'sk-openzoo' instead
-    of raising NeedsKeyException.
+    OPENZOO_API_KEY are honored - that is how you pass an OpenZoo subscription
+    key `ozk_live_...` when pointing OPENZOO_API_BASE at the hosted gateway),
+    but when no key is configured we fall back to the placeholder 'sk-openzoo'
+    instead of raising NeedsKeyException, because the proxy does not need one.
     """
 
     needs_key = "openzoo"
@@ -66,7 +88,8 @@ class OpenZooAsyncChat(_OpenZooKeyMixin, AsyncChat):
 
 @llm.hookimpl
 def register_models(register):
-    # No key gate: OpenZoo requires no signup and the model catalog is free.
+    # No key gate: the local proxy needs no account and the model catalog is
+    # free to read (from the proxy, or from the hosted gateway as a fallback).
     try:
         models = get_openzoo_models()
     except DownloadError:

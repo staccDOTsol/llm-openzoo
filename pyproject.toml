@@ -1,7 +1,7 @@
 [project]
 name = "llm-openzoo"
-version = "0.1.0"
-description = "LLM plugin for models hosted by OpenZoo - no signup required"
+version = "0.2.0"
+description = "LLM plugin for OpenZoo - pay-per-call models through the local npx openzoo x402 proxy, no account or API key"
 readme = "README.md"
 authors = [{name = "staccDOTsol", email = "jarettrsdunn@gmail.com"}]
 license = "MIT"

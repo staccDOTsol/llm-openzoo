@@ -1,6 +1,6 @@
 # llm-openzoo
 
-[LLM](https://llm.datasette.io/) plugin for models hosted by [OpenZoo](https://openzoo.fun) — an OpenAI-compatible inference endpoint with **no signup**: any API key value works and billing happens per call via x402 or card.
+[LLM](https://llm.datasette.io/) plugin for models served by [OpenZoo](https://openzoo.fun) through its **local x402-paying proxy**: `npx openzoo` listens on `http://localhost:8402/v1`, speaks the OpenAI API, and pays for each call on chain from a local burner wallet. No account, no API key.
 
 ## Installation
 
@@ -10,15 +10,22 @@ Install this plugin in the same environment as [LLM](https://llm.datasette.io/):
 llm install llm-openzoo
 ```
 
+Then start the proxy (npm package [`openzoo`](https://github.com/staccDOTsol/openzoo)) and fund its wallet with USDC on Solana or Base:
+
+```bash
+npx openzoo            # OpenAI-compatible endpoint on http://localhost:8402/v1
+npx openzoo address    # the burner wallet to fund
+```
+
 ## Usage
 
-No API key is needed — the plugin defaults to the conventional `sk-openzoo` key. Models show up automatically:
+The plugin defaults to the local proxy, which ignores the API key, so it sends the placeholder `sk-openzoo` when none is configured. Models show up automatically:
 
 ```bash
 llm models | grep openzoo
 ```
 
-Run a prompt (note: completions are billed per call):
+Run a prompt (note: the proxy pays for each completion from its wallet):
 
 ```bash
 llm -m openzoo/z-ai/glm-5.3-flash "Three names for a pet zebra"
@@ -26,25 +33,21 @@ llm -m openzoo/z-ai/glm-5.3-flash "Three names for a pet zebra"
 
 Streaming works by default; add `--no-stream` to disable it.
 
-If you want to set an explicit key anyway (any value is accepted; useful for tagging your calls):
+### Hosted gateway
+
+The hosted gateway at `https://api.openzoo.fun/v1` answers HTTP 402 unless the caller pays x402 (which `llm` cannot do by itself) or presents an OpenZoo subscription key (`ozk_live_...`). If you hold one:
 
 ```bash
-llm keys set openzoo
-# or
-export OPENZOO_API_KEY=sk-openzoo
+export OPENZOO_API_BASE=https://api.openzoo.fun/v1
+llm keys set openzoo        # paste the ozk_live_... key
+# or: export OPENZOO_API_KEY=ozk_live_...
 ```
 
-### Local gateway
-
-To route through a local [`npx openzoo`](https://openzoo.fun) gateway instead of the hosted endpoint:
-
-```bash
-export OPENZOO_BASE_URL=http://localhost:8402/v1
-```
+`OPENZOO_BASE_URL` is still honored as an alias of `OPENZOO_API_BASE`.
 
 ### Listing models
 
-The plugin fetches the free model catalog from `https://api.openzoo.fun/v1/models` and caches it for one hour.
+The plugin fetches the model catalog from `<base>/models` (free to read) and caches it for one hour. If the local proxy is not running it falls back to the free hosted catalog at `https://api.openzoo.fun/v1/models`, so `llm models` keeps working; completions need the proxy up.
 
 ```bash
 llm openzoo models            # human-readable list with pricing
@@ -70,7 +73,7 @@ Run the tests:
 pytest
 ```
 
-The live test that hits the real OpenZoo API is skipped by default; enable it with:
+The live test that hits the real OpenZoo hosted catalog is skipped by default; enable it with:
 
 ```bash
 OPENZOO_LIVE_TESTS=1 pytest
