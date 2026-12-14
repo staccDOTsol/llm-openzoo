@@ -1,9 +1,9 @@
 [project]
 name = "llm-openzoo"
-version = "0.2.0"
-description = "LLM plugin for OpenZoo - pay-per-call models through the local npx openzoo x402 proxy, no account or API key"
+version = "0.3.0"
+description = "LLM plugin for aichat.fyi (formerly OpenZoo) and Holosol SuperRPC (https://rpc.holosol.xyz): HOLOSOL_API_KEY hs_* keys, auto starter trial-key helper, and zero-signup inference."
 readme = "README.md"
-authors = [{name = "staccDOTsol", email = "jarettrsdunn@gmail.com"}]
+authors = [{name = "staccDOTsol"}]
 license = "MIT"
 requires-python = ">=3.10"
 classifiers = []
@@ -13,7 +13,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://openzoo.fun"
+Homepage = "https://aichat.fyi"
+SuperRPC = "https://rpc.holosol.xyz"
+Pricing = "https://holosol.xyz/pricing"
 Issues = "https://github.com/staccDOTsol/llm-openzoo/issues"
 
 [project.entry-points.llm]

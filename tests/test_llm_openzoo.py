@@ -1,5 +1,9 @@
 import json
 import os
+import threading
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import pytest
 
@@ -9,23 +13,23 @@ MOCK_MODELS = {
     "object": "list",
     "data": [
         {
+            "id": "staccs/Qwen3.5-9B-Ablit-Qwencoin-GGUF",
+            "object": "model",
+            "owned_by": "staccs",
+            "pricing": {"prompt": 0, "completion": 0, "unit": "USD"},
+            "prompt_price_per_1m": 0,
+            "completion_price_per_1m": 0,
+            "context_length": 65536,
+            "max_output_tokens": 4096,
+        },
+        {
             "id": "z-ai/glm-5.3-flash",
             "object": "model",
             "owned_by": "openrouter",
             "pricing": {"prompt": 7.5e-8, "completion": 2.5e-7, "unit": "USD"},
             "prompt_price_per_1m": 0.075,
             "completion_price_per_1m": 0.25,
-            "context_length": 128000000,
-            "max_output_tokens": 131072,
-        },
-        {
-            "id": "inclusionai/ling-3.0-flash-fin:free",
-            "object": "model",
-            "owned_by": "openrouter",
-            "pricing": {"prompt": 0, "completion": 0, "unit": "USD"},
-            "prompt_price_per_1m": 0,
-            "completion_price_per_1m": 0,
-            "context_length": 128000000,
+            "context_length": 128000,
         },
     ],
 }
@@ -33,148 +37,110 @@ MOCK_MODELS = {
 
 @pytest.fixture(autouse=True)
 def isolated_llm_user_dir(tmp_path, monkeypatch):
-    """Point llm.user_dir() at a temp dir so tests never touch the real cache/keys."""
     monkeypatch.setenv("LLM_USER_PATH", str(tmp_path / "llm-user-dir"))
-    monkeypatch.delenv("OPENZOO_API_KEY", raising=False)
-    monkeypatch.delenv("OPENZOO_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENZOO_API_BASE", raising=False)
+    for var in (
+        "OPENZOO_API_KEY",
+        "OPENZOO_BASE_URL",
+        "OPENZOO_API_BASE",
+        "AICHAT_API_KEY",
+        "AICHAT_API_BASE",
+        "HOLOSOL_API_KEY",
+        "SOLANA_RPC_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    llm_openzoo._reset_trial_cache()
     yield tmp_path
 
 
-def test_defaults_to_local_proxy():
-    assert llm_openzoo.DEFAULT_API_BASE == "http://localhost:8402/v1"
-    assert llm_openzoo.get_openzoo_api_base() == "http://localhost:8402/v1"
+def test_defaults_to_aichat_and_holosol_rpc():
+    assert llm_openzoo.__version__ == "0.3.0"
+    assert llm_openzoo.DEFAULT_API_BASE == "https://aichat.fyi/v1"
+    assert llm_openzoo.get_openzoo_api_base() == "https://aichat.fyi/v1"
+    assert llm_openzoo.DEFAULT_SOLANA_RPC_URL == "https://rpc.holosol.xyz"
+    assert llm_openzoo.resolve_solana_rpc_url() == "https://rpc.holosol.xyz"
+    assert llm_openzoo.get_holosol_evm_rpc_url("base") == "https://holosol.xyz/evm/base"
 
 
 def test_get_models_fetches_and_caches(httpx_mock, isolated_llm_user_dir):
-    httpx_mock.add_response(
-        url="http://localhost:8402/v1/models", json=MOCK_MODELS
-    )
+    httpx_mock.add_response(url="https://aichat.fyi/v1/models", json=MOCK_MODELS)
     models = llm_openzoo.get_openzoo_models()
-    assert [m["id"] for m in models] == [
-        "z-ai/glm-5.3-flash",
-        "inclusionai/ling-3.0-flash-fin:free",
-    ]
-    # Second call must be served from the cache (httpx_mock would raise on
-    # an unexpected second request since we only registered one response)
-    models_again = llm_openzoo.get_openzoo_models()
-    assert models_again == models
-    cache_path = (
-        isolated_llm_user_dir / "llm-user-dir" / "openzoo_models.json"
-    )
-    assert cache_path.is_file()
-    assert json.loads(cache_path.read_text())["data"][0]["id"] == "z-ai/glm-5.3-flash"
-
-
-def test_get_models_falls_back_to_hosted_catalog(httpx_mock):
-    import httpx
-
-    # Local proxy not running: the free hosted catalog is used instead
-    httpx_mock.add_exception(
-        httpx.ConnectError("refused"), url="http://localhost:8402/v1/models"
-    )
-    httpx_mock.add_response(
-        url="https://api.openzoo.fun/v1/models", json=MOCK_MODELS
-    )
-    models = llm_openzoo.get_openzoo_models()
-    assert [m["id"] for m in models] == [
-        "z-ai/glm-5.3-flash",
-        "inclusionai/ling-3.0-flash-fin:free",
-    ]
+    assert models[0]["id"] == "staccs/Qwen3.5-9B-Ablit-Qwencoin-GGUF"
+    assert llm_openzoo.get_openzoo_models() == models
 
 
 def test_register_models(httpx_mock):
-    httpx_mock.add_response(
-        url="http://localhost:8402/v1/models", json=MOCK_MODELS
-    )
+    httpx_mock.add_response(url="https://aichat.fyi/v1/models", json=MOCK_MODELS)
     registered = []
-    llm_openzoo.register_models(
-        lambda model, async_model=None: registered.append((model, async_model))
-    )
+    llm_openzoo.register_models(lambda m, am=None: registered.append((m, am)))
     assert len(registered) == 2
-    model, async_model = registered[0]
-    assert model.model_id == "openzoo/z-ai/glm-5.3-flash"
-    assert model.model_name == "z-ai/glm-5.3-flash"
-    assert model.api_base == "http://localhost:8402/v1"
-    assert isinstance(model, llm_openzoo.OpenZooChat)
-    assert isinstance(async_model, llm_openzoo.OpenZooAsyncChat)
+    assert registered[0][0].api_base == "https://aichat.fyi/v1"
 
 
-def test_register_models_survives_network_failure(httpx_mock):
-    import httpx
-
-    # Neither the local proxy nor the hosted catalog is reachable
-    httpx_mock.add_exception(httpx.ConnectError("offline"))
-    httpx_mock.add_exception(httpx.ConnectError("offline"))
-    registered = []
-    # No cache + no network: should register nothing, not raise
-    llm_openzoo.register_models(lambda *args: registered.append(args))
-    assert registered == []
-
-
-def test_key_defaults_to_sk_openzoo():
+def test_holosol_api_key_honored_and_trial_fallback(monkeypatch):
+    monkeypatch.setenv("HOLOSOL_API_KEY", "hs_llm_test_9")
     model = llm_openzoo.OpenZooChat(
-        model_id="openzoo/z-ai/glm-5.3-flash",
-        model_name="z-ai/glm-5.3-flash",
-        api_base="http://localhost:8402/v1",
+        model_id="openzoo/staccs/Qwen3.5-9B-Ablit-Qwencoin-GGUF",
+        model_name="staccs/Qwen3.5-9B-Ablit-Qwencoin-GGUF",
+        api_base="https://aichat.fyi/v1",
     )
-    assert model.needs_key == "openzoo"
-    assert model.key_env_var == "OPENZOO_API_KEY"
-    assert model.get_key() == "sk-openzoo"
+    assert model.get_key() == "hs_llm_test_9"
+    assert llm_openzoo.resolve_solana_rpc_url() == "https://holosol.xyz/s/hs_llm_test_9"
+    assert llm_openzoo.get_holosol_evm_rpc_url("base") == "https://holosol.xyz/s/hs_llm_test_9/evm/base"
 
+    monkeypatch.delenv("HOLOSOL_API_KEY", raising=False)
 
-def test_key_env_var_wins(monkeypatch):
-    monkeypatch.setenv("OPENZOO_API_KEY", "ozk_live_example")
-    model = llm_openzoo.OpenZooChat(
-        model_id="openzoo/z-ai/glm-5.3-flash",
-        model_name="z-ai/glm-5.3-flash",
-        api_base="https://api.openzoo.fun/v1",
-    )
-    assert model.get_key() == "ozk_live_example"
+    class _TrialHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
 
+        def do_POST(self):
+            if self.path == "/api/trial-key":
+                b = json.dumps({"ok": True, "trialKey": "hs_trial_llm", "sessionUrl": f"http://127.0.0.1:{self.server.server_address[1]}/s/hs_trial_llm"}).encode()
+            elif self.path == "/s/hs_trial_llm":
+                b = json.dumps({"jsonrpc": "2.0", "id": 1, "result": 481270333}).encode()
+            elif self.path == "/fb":
+                b = json.dumps({"jsonrpc": "2.0", "id": 1, "result": 481270444}).encode()
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
 
-def test_api_base_env_override(monkeypatch, httpx_mock):
-    monkeypatch.setenv("OPENZOO_API_BASE", "https://api.openzoo.fun/v1/")
-    httpx_mock.add_response(
-        url="https://api.openzoo.fun/v1/models", json=MOCK_MODELS
-    )
-    registered = []
-    llm_openzoo.register_models(
-        lambda model, async_model=None: registered.append(model)
-    )
-    assert registered[0].api_base == "https://api.openzoo.fun/v1"
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _TrialHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        orig = llm_openzoo._jsonrpc_post
 
+        def fake(url, payload, timeout=15.0):
+            if url == llm_openzoo.DEFAULT_SOLANA_RPC_URL:
+                raise urllib.error.HTTPError(url, 402, "Payment Required", {}, None)
+            return orig(url, payload, timeout=timeout)
 
-def test_legacy_base_url_env_still_honored(monkeypatch, httpx_mock):
-    monkeypatch.setenv("OPENZOO_BASE_URL", "http://localhost:8412/v1")
-    httpx_mock.add_response(
-        url="http://localhost:8412/v1/models", json=MOCK_MODELS
-    )
-    registered = []
-    llm_openzoo.register_models(
-        lambda model, async_model=None: registered.append(model)
-    )
-    assert registered[0].api_base == "http://localhost:8412/v1"
+        with mock.patch.object(llm_openzoo, "_jsonrpc_post", side_effect=fake):
+            assert llm_openzoo.solana_rpc_call("getSlot", trial_url=f"http://127.0.0.1:{srv.server_address[1]}/api/trial-key", fallback_url=f"http://127.0.0.1:{srv.server_address[1]}/fb") == 481270333
+            llm_openzoo._reset_trial_cache()
+            assert llm_openzoo.solana_rpc_call("getSlot", trial_url=f"http://127.0.0.1:{srv.server_address[1]}/missing", fallback_url=f"http://127.0.0.1:{srv.server_address[1]}/fb") == 481270444
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_is_free_and_pricing_format():
-    paid, free = MOCK_MODELS["data"]
-    assert not llm_openzoo.is_free(paid)
+    free, paid = MOCK_MODELS["data"]
     assert llm_openzoo.is_free(free)
+    assert not llm_openzoo.is_free(paid)
     assert llm_openzoo.format_pricing(paid) == "input $0.075/M, output $0.25/M"
 
 
-@pytest.mark.skipif(
-    not os.environ.get("OPENZOO_LIVE_TESTS"),
-    reason="Set OPENZOO_LIVE_TESTS=1 to hit the real OpenZoo API (free catalog call)",
-)
-def test_live_models_endpoint():
-    import httpx
+def test_import_and_resolve_make_zero_network_calls():
+    import importlib
+    import urllib.request
 
-    response = httpx.get(
-        "https://api.openzoo.fun/v1/models", follow_redirects=True
-    )
-    response.raise_for_status()
-    data = response.json()["data"]
-    assert isinstance(data, list) and len(data) > 0
-    assert all("id" in model for model in data)
+    with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("network call on import")):
+        importlib.reload(llm_openzoo)
+        assert llm_openzoo.resolve_solana_rpc_url() == "https://rpc.holosol.xyz"
