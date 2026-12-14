@@ -1,6 +1,6 @@
 [project]
 name = "llm-openzoo"
-version = "0.3.0"
+version = "0.1.1"
 description = "LLM plugin for aichat.fyi (formerly OpenZoo) and Holosol SuperRPC (https://rpc.holosol.xyz): HOLOSOL_API_KEY hs_* keys, auto starter trial-key helper, and zero-signup inference."
 readme = "README.md"
 authors = [{name = "staccDOTsol"}]

@@ -53,7 +53,7 @@ def isolated_llm_user_dir(tmp_path, monkeypatch):
 
 
 def test_defaults_to_aichat_and_holosol_rpc():
-    assert llm_openzoo.__version__ == "0.3.0"
+    assert llm_openzoo.__version__ == "0.1.1"
     assert llm_openzoo.DEFAULT_API_BASE == "https://aichat.fyi/v1"
     assert llm_openzoo.get_openzoo_api_base() == "https://aichat.fyi/v1"
     assert llm_openzoo.DEFAULT_SOLANA_RPC_URL == "https://rpc.holosol.xyz"
@@ -144,3 +144,29 @@ def test_import_and_resolve_make_zero_network_calls():
     with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("network call on import")):
         importlib.reload(llm_openzoo)
         assert llm_openzoo.resolve_solana_rpc_url() == "https://rpc.holosol.xyz"
+
+
+def test_sticky_public_fallback_zero_repeat_402s():
+    llm_openzoo._reset_trial_cache()
+    hits = []
+
+    def fake_post(url, payload, timeout=15.0):
+        hits.append(url)
+        if url == llm_openzoo.DEFAULT_SOLANA_RPC_URL:
+            raise urllib.error.HTTPError(url, 402, "Payment Required", {}, None)
+        return 800001
+
+    with (
+        mock.patch.object(llm_openzoo, "_jsonrpc_post", side_effect=fake_post),
+        mock.patch.object(llm_openzoo, "claim_holosol_trial_key", return_value=None) as claim_mock,
+    ):
+        assert llm_openzoo.solana_rpc_call("getSlot", fallback_url="https://api.mainnet-beta.solana.com") == 800001
+        assert llm_openzoo.is_sticky_public_fallback_active() is True
+        assert claim_mock.call_count == 1
+
+        # Call 2 and Call 3 make 0 fetches to rpc.holosol.xyz or /api/trial-key
+        hits.clear()
+        assert llm_openzoo.solana_rpc_call("getSlot", fallback_url="https://api.mainnet-beta.solana.com") == 800001
+        assert llm_openzoo.solana_rpc_call("getSlot", fallback_url="https://api.mainnet-beta.solana.com") == 800001
+        assert hits == ["https://api.mainnet-beta.solana.com", "https://api.mainnet-beta.solana.com"]
+        assert claim_mock.call_count == 1
